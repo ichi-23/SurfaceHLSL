@@ -1,0 +1,158 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Water
+@DESCRIPTION
+Water colored by depth, with waves that move it.
+@END
+@SURFACE Transparent
+@BLEND Premultiply
+@ZWRITE Off
+@REQUIRES Depth
+@NODES Unity_GradientNoise_Deterministic_float
+@PROPERTIES
+    _ShallowColor("Shallow Color", Color) = (0.42, 0.78, 0.80, 1)
+    _DeepColor("Deep Color", Color) = (0.05, 0.26, 0.38, 1)
+    _FoamColor("Waterline Color", Color) = (0.95, 0.99, 1.0, 1)
+    _DepthFade("Depth Fade, Meters", Range(0.02, 2.0)) = 0.45
+    _FoamWidth("Waterline Width, Meters", Range(0.005, 0.3)) = 0.045
+    _MinAlpha("Edge Alpha", Range(0.0, 1.0)) = 0.10
+    _MaxAlpha("Deep Alpha", Range(0.0, 1.0)) = 0.92
+    _Ripple("Ripple", Range(0.0, 1.0)) = 0.22
+    _RippleScale("Ripple Scale", Float) = 7.0
+    _Speed("Ripple Speed", Float) = 0.05
+    _WaveHeight("Wave Height, Meters", Range(0.0, 0.05)) = 0.011
+    _WaveScale("Wave Scale, Cycles per Meter", Float) = 3.4
+    _WaveSpeed("Wave Speed", Float) = 1.1
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.78
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _ShallowColor;
+half4 _DeepColor;
+half4 _FoamColor;
+float _DepthFade;
+float _FoamWidth;
+half _MinAlpha;
+half _MaxAlpha;
+float _Ripple;
+float _RippleScale;
+float _Speed;
+float _WaveHeight;
+float _WaveScale;
+float _WaveSpeed;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float SwellHeight(float2 positionWS)
+{
+    float t = _Time.y * _WaveSpeed;
+    float swell = sin(dot(positionWS, float2(1.00, 0.35)) * _WaveScale - t);
+    swell += 0.55 * sin(dot(positionWS, float2(-0.40, 1.00)) * _WaveScale * 1.7 - t * 1.31);
+    swell += 0.27 * sin(dot(positionWS, float2(0.80, -0.90)) * _WaveScale * 2.6 - t * 0.79);
+    return swell * _WaveHeight;
+}
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    float3 positionWS = TransformObjectToWorld(IN.ObjectSpacePosition);
+
+    const float eps = 0.01;
+    float height = SwellHeight(positionWS.xz);
+    float alongX = SwellHeight(positionWS.xz + float2(eps, 0.0));
+    float alongZ = SwellHeight(positionWS.xz + float2(0.0, eps));
+
+    description.Position = IN.ObjectSpacePosition + float3(0.0, height, 0.0);
+    description.Normal = normalize(float3(-(alongX - height) / eps, 1.0, -(alongZ - height) / eps));
+    description.Tangent = normalize(float3(1.0, (alongX - height) / eps, 0.0));
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    return output;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float4 uv0;
+    float2 ScreenUV;
+    float EyeDepth;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float sceneDepth = LinearEyeDepth(SampleSceneDepth(IN.ScreenUV), _ZBufferParams);
+    float thickness = max(sceneDepth - IN.EyeDepth, 0.0);
+
+    float deep = saturate(thickness / _DepthFade);
+    half waterline = (half)(1.0 - saturate(thickness / _FoamWidth));
+
+    float2 uv = IN.uv0.xy * _RippleScale;
+    float alongU, alongV;
+    Unity_GradientNoise_Deterministic_float(uv + float2(_Time.y * _Speed, 0.0), float3(1.0, 1.0, 1.0), alongU);
+    Unity_GradientNoise_Deterministic_float(uv - float2(0.0, _Time.y * _Speed * 0.8), float3(1.7, 1.7, 1.7), alongV);
+
+    half3 normalTS = SafeNormalize(half3(half2(alongU - 0.5, alongV - 0.5) * _Ripple * half(4.0), half(1.0)));
+
+    half3 water = lerp(_ShallowColor.rgb, _DeepColor.rgb, (half)deep);
+
+    surface.BaseColor = lerp(water, _FoamColor.rgb, waterline);
+    surface.NormalTS = normalTS;
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = max(lerp(_MinAlpha, _MaxAlpha, (half)deep), waterline);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.uv0 = input.texCoord0;
+    output.ScreenUV = input.positionCS.xy / _ScreenParams.xy;
+    output.EyeDepth = -TransformWorldToView(input.positionWS).z;
+    return output;
+}

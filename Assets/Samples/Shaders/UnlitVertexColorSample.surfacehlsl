@@ -1,0 +1,106 @@
+/*
+@SHADER SurfaceHLSL/Samples/Unlit Vertex Color
+@DESCRIPTION
+A cube painted by its own vertex colors.
+@END
+@LIGHTING Unlit
+@FEATURES VertexColor
+@PROPERTIES
+    _Tint("Tint", Color) = (1, 1, 1, 1)
+    _SpinSpeed("Spin Speed, Y (rad/s)", Float) = 0.5
+    _TumbleSpeed("Tumble Speed, X (rad/s)", Float) = 0.309
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _Tint;
+float _SpinSpeed;
+float _TumbleSpeed;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+float3x3 RotationY(float angle)
+{
+    float sn, cs;
+    sincos(angle, sn, cs);
+    return float3x3(cs, 0.0, sn,
+                    0.0, 1.0, 0.0,
+                    -sn, 0.0, cs);
+}
+
+float3x3 RotationX(float angle)
+{
+    float sn, cs;
+    sincos(angle, sn, cs);
+    return float3x3(1.0, 0.0, 0.0,
+                    0.0, cs, -sn,
+                    0.0, sn, cs);
+}
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    float3x3 tumble = mul(RotationY(_Time.y * _SpinSpeed), RotationX(_Time.y * _TumbleSpeed));
+
+    description.Position = mul(tumble, IN.ObjectSpacePosition);
+    description.Normal = mul(tumble, IN.ObjectSpaceNormal);
+    description.Tangent = mul(tumble, IN.ObjectSpaceTangent);
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    return output;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float4 VertexColor;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    surface.BaseColor = (half3)IN.VertexColor.rgb * _Tint.rgb;
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.VertexColor = input.color;
+    return output;
+}

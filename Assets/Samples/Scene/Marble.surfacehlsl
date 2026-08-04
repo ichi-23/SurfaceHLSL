@@ -1,0 +1,140 @@
+/*
+@SHADER Hidden/SurfaceHLSL/Scene/Marble
+@DESCRIPTION
+Scene furniture: marble from world position.
+@END
+@NODES Unity_GradientNoise_Deterministic_float
+@PROPERTIES
+    [MainColor] _BaseColor("Stone Color", Color) = (0.92, 0.91, 0.885, 1)
+    _MottleColor("Mottle Color", Color) = (0.79, 0.785, 0.755, 1)
+    _HazeColor("Vein Haze Color", Color) = (0.66, 0.67, 0.70, 1)
+    _VeinColor("Vein Color", Color) = (0.35, 0.37, 0.43, 1)
+    _WarmVeinColor("Warm Vein Color", Color) = (0.60, 0.50, 0.36, 1)
+    _Scale("Veins per Unit", Float) = 3.6
+    _Turbulence("Turbulence", Range(0.0, 12.0)) = 3.4
+    _VeinSharpness("Vein Sharpness", Range(1.0, 32.0)) = 12.0
+    _VeinStrength("Vein Strength", Range(0.0, 1.0)) = 0.82
+    _HazeStrength("Vein Haze", Range(0.0, 1.0)) = 0.6
+    _Smoothness("Polish", Range(0.0, 1.0)) = 0.78
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _MottleColor;
+half4 _HazeColor;
+half4 _VeinColor;
+half4 _WarmVeinColor;
+float _Scale;
+float _Turbulence;
+float _VeinSharpness;
+half _VeinStrength;
+half _HazeStrength;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float MarbleNoise(float3 p)
+{
+    float3 unit = float3(1.0, 1.0, 1.0);
+    float plan, section, elevation;
+    Unity_GradientNoise_Deterministic_float(p.xz, unit, plan);
+    Unity_GradientNoise_Deterministic_float(p.zy, unit, section);
+    Unity_GradientNoise_Deterministic_float(p.yx, unit, elevation);
+    return (plan + section + elevation) * (1.0 / 3.0);
+}
+
+float MarbleTurbulence(float3 p)
+{
+    float sum = 0.0;
+    float total = 0.0;
+    float amplitude = 1.0;
+
+    [unroll]
+    for (int i = 0; i < 4; i++)
+    {
+        sum += abs(MarbleNoise(p) - 0.5) * 2.0 * amplitude;
+        total += amplitude;
+        p *= 2.03;
+        amplitude *= 0.38;
+    }
+
+    return sum / total;
+}
+
+float MarbleVein(float3 p, float3 bedding, float frequency, float turbulence, float sharpness)
+{
+    float along = dot(p, normalize(bedding)) * frequency + turbulence;
+    return pow(saturate(1.0 - abs(sin(along))), sharpness);
+}
+
+static const float3 MarbleFlow = float3(0.58, 1.2, 0.78);
+
+static const float3 MarbleBedding = float3(1.0, 0.5, 0.45);
+static const float3 MarbleCrossBedding = float3(-0.35, 0.62, 1.0);
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float3 WorldSpacePosition;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 p = IN.WorldSpacePosition * _Scale;
+    float3 flow = p * MarbleFlow;
+    float turbulence = MarbleTurbulence(flow) * _Turbulence;
+
+    float slowA = MarbleNoise(p * 0.25);
+    float slowB = MarbleNoise(p * 0.55 + float3(13.0, 7.0, 21.0));
+
+    float run = lerp(0.55, 1.0, saturate(slowA * 2.2 - 0.6));
+
+    float width = lerp(0.55, 1.7, slowB);
+
+    float major = MarbleVein(flow, MarbleBedding, 1.0, turbulence, _VeinSharpness * width);
+    float minor = MarbleVein(flow, MarbleCrossBedding, 2.7, turbulence * 1.4, _VeinSharpness * 1.8 * width);
+    half vein = (half)(saturate(major + minor * 0.5) * run) * _VeinStrength;
+
+    half haze = (half)(MarbleVein(flow, MarbleBedding, 1.0, turbulence, 1.7) * run) * _HazeStrength;
+
+    half mottle = (half)saturate(slowB * 1.7 - 0.35);
+
+    half3 stone = lerp(_MottleColor.rgb, _BaseColor.rgb, mottle);
+    stone = lerp(stone, _HazeColor.rgb, haze);
+
+    half3 tint = lerp(_VeinColor.rgb, _WarmVeinColor.rgb, (half)saturate(slowA * 2.1 - 0.8));
+
+    surface.BaseColor = lerp(stone, tint, vein);
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness * lerp(half(1.0), half(0.7), vein);
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.WorldSpacePosition = input.positionWS;
+    return output;
+}

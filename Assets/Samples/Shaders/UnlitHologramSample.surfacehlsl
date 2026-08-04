@@ -1,0 +1,108 @@
+/*
+@SHADER SurfaceHLSL/Samples/Unlit Hologram
+@DESCRIPTION
+An additive globe whose far side shows through.
+@END
+@LIGHTING Unlit
+@SURFACE Transparent
+@BLEND Additive
+@CULL Off
+@PROPERTIES
+    [HDR] _BaseColor("Wire Color", Color) = (0.10, 0.68, 1.00, 1)
+    [HDR] _RimColor("Rim Color", Color) = (0.30, 0.85, 1.00, 1)
+    _Parallels("Parallels, over the Height", Float) = 10.0
+    _Meridians("Meridians, around the Axis", Float) = 16.0
+    _LineWidth("Line Width (pixels)", Range(0.5, 6.0)) = 1.4
+    _Wire("Wire Brightness", Range(0.0, 4.0)) = 1.7
+    _Drift("Drift, Rows per Second", Float) = 0.4
+    _Fill("Fill between the Wires", Range(0.0, 0.5)) = 0.02
+    _ScanSpeed("Scan, Passes per Second", Float) = 0.28
+    _ScanFalloff("Scan Tail", Range(1.0, 48.0)) = 9.0
+    _Scan("Scan Brightness", Range(0.0, 4.0)) = 0.35
+    _RimPower("Rim Power", Range(0.5, 8.0)) = 4.0
+    _Rim("Rim Brightness", Range(0.0, 4.0)) = 0.45
+    _Flicker("Flicker", Range(0.0, 0.5)) = 0.07
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _RimColor;
+float _Parallels;
+float _Meridians;
+float _LineWidth;
+half _Wire;
+float _Drift;
+half _Fill;
+float _ScanSpeed;
+float _ScanFalloff;
+half _Scan;
+half _RimPower;
+half _Rim;
+half _Flicker;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+half Stripe(float coord, float derivative, float widthPixels)
+{
+    float perPixel = max(derivative, 1e-6);
+    float distancePixels = abs(frac(coord - 0.5) - 0.5) / perPixel;
+    half coverage = (half)saturate(widthPixels * 0.5 + 0.5 - distancePixels);
+    half resolvable = (half)saturate(1.0 - perPixel * 2.0);
+    return coverage * resolvable;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 ObjectSpacePosition;
+    float3 WorldSpaceNormal;
+    float3 WorldSpaceViewDirection;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 p = IN.ObjectSpacePosition;
+
+    float parallel = p.y * _Parallels - _Time.y * _Drift;
+
+    float turns = atan2(p.z, p.x) * INV_TWO_PI;
+    float opposite = atan2(-p.z, -p.x) * INV_TWO_PI;
+    float meridian = turns * _Meridians;
+    float meridianStep = min(fwidth(turns), fwidth(opposite)) * _Meridians;
+
+    half wires = max(Stripe(parallel, fwidth(parallel), _LineWidth),
+                     Stripe(meridian, meridianStep, _LineWidth));
+
+    half scan = (half)exp2(-frac(p.y + 0.5 - _Time.y * _ScanSpeed) * _ScanFalloff);
+
+    half facing = (half)saturate(abs(dot(IN.WorldSpaceNormal, IN.WorldSpaceViewDirection)));
+    half rim = (half)pow(half(1.0) - facing, _RimPower);
+
+    half flicker = half(1.0) - _Flicker * (half)frac(sin(floor(_Time.y * 24.0) * 12.9898) * 43758.5453);
+
+    half3 light = _BaseColor.rgb * (_Fill + wires * _Wire + scan * _Scan) + _RimColor.rgb * (rim * _Rim);
+
+    surface.BaseColor = light * flicker;
+    surface.Alpha = saturate(max(light.r, max(light.g, light.b)) * flicker);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.ObjectSpacePosition = TransformWorldToObject(input.positionWS);
+    output.WorldSpaceNormal = normalize(input.normalWS);
+    output.WorldSpaceViewDirection = GetWorldSpaceNormalizeViewDir(input.positionWS);
+    return output;
+}

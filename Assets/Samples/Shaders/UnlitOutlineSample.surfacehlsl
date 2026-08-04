@@ -1,0 +1,85 @@
+/*
+@SHADER SurfaceHLSL/Samples/Unlit Outline
+@DESCRIPTION
+An outline drawn as an inverted hull behind the body.
+@END
+@LIGHTING Unlit
+@CULL Front
+@ZWRITE On
+@PROPERTIES
+    [MainColor] _OutlineColor("Outline Color", Color) = (0.06, 0.07, 0.10, 1)
+    _Width("Width, Object Space", Range(0.0, 0.2)) = 0.0175
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _OutlineColor;
+float _Width;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    description.Position = IN.ObjectSpacePosition + SafeNormalize(IN.ObjectSpaceNormal) * _Width;
+    description.Normal = IN.ObjectSpaceNormal;
+    description.Tangent = IN.ObjectSpaceTangent;
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    return output;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float4 uv0;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    surface.BaseColor = _OutlineColor.rgb;
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.uv0 = input.texCoord0;
+    return output;
+}

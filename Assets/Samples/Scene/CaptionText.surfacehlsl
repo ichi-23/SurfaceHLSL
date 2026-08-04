@@ -1,0 +1,55 @@
+/*
+@SHADER Hidden/SurfaceHLSL/Scene/Caption Text
+@DESCRIPTION
+Scene furniture: caption text that depth-tests.
+@END
+@LIGHTING Unlit
+@SURFACE Transparent
+@BLEND Alpha
+@CULL Off
+@FEATURES VertexColor
+@PROPERTIES
+    _MainTex("Font Atlas", 2D) = "white" {}
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+float4 _MainTex_ST;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+TEXTURE2D(_MainTex);        SAMPLER(sampler_MainTex);
+
+struct SurfaceDescriptionInputs
+{
+    float4 uv0;
+    float4 VertexColor;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    half coverage = (half)SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, IN.uv0.xy).a;
+
+    surface.BaseColor = (half3)IN.VertexColor.rgb;
+    surface.Alpha = (half)IN.VertexColor.a * coverage;
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.uv0 = input.texCoord0;
+    output.VertexColor = input.color;
+    return output;
+}

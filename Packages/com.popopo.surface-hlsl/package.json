@@ -1,0 +1,30 @@
+{
+  "name": "com.popopo.surface-hlsl",
+  "version": "1.0.0",
+  "displayName": "Surface HLSL",
+  "description": "Author URP Lit, Unlit and Skybox shaders as a single hand-written HLSL surface function. A ScriptedImporter turns each .surfacehlsl file into a complete multi-pass shader, so you never write or generate ShaderLab boilerplate.",
+  "unity": "6000.0",
+  "license": "MIT",
+  "keywords": [
+    "shader",
+    "hlsl",
+    "shadergraph",
+    "urp",
+    "universal render pipeline",
+    "rendering"
+  ],
+  "author": {
+    "name": "POPOPO Inc.",
+    "url": "https://github.com/POPOPOinc"
+  },
+  "dependencies": {
+    "com.unity.render-pipelines.universal": "17.0.4",
+    "com.unity.test-framework": "1.6.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/POPOPOinc/SurfaceHLSL.git"
+  },
+  "documentationUrl": "https://github.com/POPOPOinc/SurfaceHLSL#readme",
+  "licensesUrl": "https://github.com/POPOPOinc/SurfaceHLSL/blob/main/Packages/com.popopo.surface-hlsl/LICENSE.md"
+}

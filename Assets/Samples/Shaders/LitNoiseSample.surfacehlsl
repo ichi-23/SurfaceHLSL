@@ -1,0 +1,178 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Noise
+@NORMAL Object
+@DESCRIPTION
+A rock displaced and shaded from one height field.
+@END
+@PROPERTIES
+    _ColorA("Crack Color", Color) = (0.17, 0.16, 0.16, 1)
+    _ColorB("Flat Color", Color) = (0.38, 0.37, 0.35, 1)
+    _Frequency("Lumps per Unit", Float) = 2.0
+    _Displacement("Vertex Displacement", Range(0.0, 0.5)) = 0.14
+    _DetailHeight("Detail Height", Range(0.0, 0.25)) = 0.08
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.18
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _ColorA;
+half4 _ColorB;
+float _Frequency;
+float _Displacement;
+float _DetailHeight;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float RockHash(float3 cell)
+{
+    return frac(sin(dot(cell, float3(12.9898, 78.233, 37.719))) * 43758.5453);
+}
+
+float RockNoise(float3 position)
+{
+    float3 cell = floor(position);
+
+    float3 f = frac(position);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float back = lerp(lerp(RockHash(cell), RockHash(cell + float3(1.0, 0.0, 0.0)), f.x),
+                      lerp(RockHash(cell + float3(0.0, 1.0, 0.0)), RockHash(cell + float3(1.0, 1.0, 0.0)), f.x),
+                      f.y);
+    float front = lerp(lerp(RockHash(cell + float3(0.0, 0.0, 1.0)), RockHash(cell + float3(1.0, 0.0, 1.0)), f.x),
+                       lerp(RockHash(cell + float3(0.0, 1.0, 1.0)), RockHash(cell + float3(1.0, 1.0, 1.0)), f.x),
+                       f.y);
+
+    return lerp(back, front, f.z);
+}
+
+static const float3 RockStretch = float3(1.0, 2.6, 1.0);
+
+float RockFold(float v)
+{
+    return pow(abs(2.0 * v - 1.0), 0.35);
+}
+
+float RockHeight(float3 positionOS, float frequency, float crack)
+{
+    float3 p = positionOS * frequency * RockStretch;
+
+    float a = RockNoise(p);
+    float b = RockNoise(p * 2.4);
+    float c = RockNoise(p * 5.1);
+
+    float lump = a * 0.55 + b * 0.28 + c * 0.17;
+    float fissure = RockFold(a) * 0.55 + RockFold(b) * 0.28 + RockFold(c) * 0.17;
+    return lerp(lump, fissure, crack);
+}
+
+void RockField(float3 positionOS, float frequency, float crack, out float height, out float3 gradient)
+{
+    float3 eps = 0.25 / (max(frequency, 1e-3) * RockStretch);
+    height = RockHeight(positionOS, frequency, crack);
+    gradient = float3(
+        RockHeight(positionOS + float3(eps.x, 0.0, 0.0), frequency, crack) - height,
+        RockHeight(positionOS + float3(0.0, eps.y, 0.0), frequency, crack) - height,
+        RockHeight(positionOS + float3(0.0, 0.0, eps.z), frequency, crack) - height) / eps;
+}
+
+float3 RockBend(float3 normalOS, float3 gradient, float strength)
+{
+    float3 slope = gradient - dot(gradient, normalOS) * normalOS;
+    return SafeNormalize(normalOS - slope * strength);
+}
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    float height;
+    float3 gradient;
+    RockField(IN.ObjectSpacePosition, _Frequency, 0.2, height, gradient);
+
+    float3 normalOS = SafeNormalize(IN.ObjectSpaceNormal);
+    description.Position = IN.ObjectSpacePosition + normalOS * (height - 0.5) * _Displacement;
+
+    description.Normal = RockBend(normalOS, gradient, _Displacement);
+    description.Tangent = SafeNormalize(
+        IN.ObjectSpaceTangent - dot(IN.ObjectSpaceTangent, description.Normal) * description.Normal);
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    return output;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 ObjectSpacePosition;
+    float3 ObjectSpaceNormal;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalOS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float height;
+    float3 gradient;
+    RockField(IN.ObjectSpacePosition, _Frequency * 4.3, 0.6, height, gradient);
+
+    float3 normalOS = RockBend(SafeNormalize(IN.ObjectSpaceNormal), gradient, _DetailHeight);
+
+    half lit = (half)saturate(height * 1.8 - 0.45);
+
+    half tone = (half)RockNoise(IN.ObjectSpacePosition * _Frequency * 0.8);
+
+    surface.BaseColor = lerp(_ColorA.rgb, _ColorB.rgb, lit) * lerp(half(0.82), half(1.1), tone);
+    surface.NormalOS = (half3)normalOS;
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness * lerp(half(0.25), half(1.0), lit);
+    surface.Occlusion = lerp(half(0.3), half(1.0), lit);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.ObjectSpacePosition = TransformWorldToObject(input.positionWS);
+    output.ObjectSpaceNormal = TransformWorldToObjectNormal(input.normalWS);
+    return output;
+}

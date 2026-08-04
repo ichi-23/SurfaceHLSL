@@ -1,0 +1,81 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Textured
+@DESCRIPTION
+Albedo, normal, metallic-smoothness and emission maps.
+@END
+@PROPERTIES
+    [MainTexture] _BaseMap("Albedo", 2D) = "white" {}
+    [MainColor] _BaseColor("Tint", Color) = (1, 1, 1, 1)
+    [Normal] _BumpMap("Normal Map", 2D) = "bump" {}
+    _BumpScale("Normal Scale", Float) = 1.0
+    _MetallicGlossMap("Metallic (R) Smoothness (A)", 2D) = "white" {}
+    _EmissionMap("Emission Map", 2D) = "black" {}
+    [HDR] _EmissionColor("Emission Color", Color) = (0.20, 0.62, 0.72, 1)
+    _Metallic("Metallic Scale", Range(0.0, 1.0)) = 1.0
+    _Smoothness("Smoothness Scale", Range(0.0, 1.0)) = 1.0
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+float4 _BaseMap_ST;
+half4 _BaseColor;
+half _BumpScale;
+half4 _EmissionColor;
+half _Metallic;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+TEXTURE2D(_BaseMap);        SAMPLER(sampler_BaseMap);
+TEXTURE2D(_BumpMap);        SAMPLER(sampler_BumpMap);
+TEXTURE2D(_MetallicGlossMap); SAMPLER(sampler_MetallicGlossMap);
+TEXTURE2D(_EmissionMap);    SAMPLER(sampler_EmissionMap);
+
+struct SurfaceDescriptionInputs
+{
+    float4 uv0;
+    float3 TangentSpaceNormal;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float2 uv = TRANSFORM_TEX(IN.uv0.xy, _BaseMap);
+
+    half4 albedo = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
+    half3 normalTS = UnpackNormalScale(SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, uv), _BumpScale);
+    half4 gloss = SAMPLE_TEXTURE2D(_MetallicGlossMap, sampler_MetallicGlossMap, uv);
+    half3 emission = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, uv).rgb * _EmissionColor.rgb;
+
+    surface.BaseColor = albedo.rgb * _BaseColor.rgb;
+    surface.NormalTS = normalTS;
+    surface.Emission = emission;
+    surface.Metallic = gloss.r * _Metallic;
+    surface.Smoothness = gloss.a * _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.uv0 = input.texCoord0;
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    return output;
+}

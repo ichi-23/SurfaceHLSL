@@ -1,0 +1,242 @@
+/*
+@SHADER SurfaceHLSL/Samples/Skybox
+@LIGHTING Skybox
+@DESCRIPTION
+A clear summer sky with scattered volumetric clouds.
+@END
+@PROPERTIES
+    [HDR] _TopColor("Top Color", Color) = (0.10, 0.26, 0.62, 1)
+    [HDR] _BottomColor("Bottom Color", Color) = (0.42, 0.60, 0.82, 1)
+    [HDR] _CloudColor("Cloud Light", Color) = (1.50, 1.52, 1.58, 1)
+    [HDR] _CloudShadowColor("Cloud Shadow", Color) = (0.40, 0.47, 0.60, 1)
+    _Exponent("Sky Exponent", Float) = 1.0
+    _CloudAltitude("Cloud Base Height, Meters", Range(0.0, 20.0)) = 6.0
+    _CloudThickness("Cloud Tower Height, Meters", Range(0.2, 30.0)) = 18.0
+    _CloudCoverage("Cloud Coverage", Range(0.0, 1.0)) = 0.44
+    _CloudDensity("Cloud Density", Range(0.0, 4.0)) = 1.4
+    _CloudScale("Cloud Scale", Range(0.02, 2.0)) = 0.10
+    _CloudDetail("Cloud Detail", Range(0.0, 2.0)) = 1.0
+    _CloudSpeed("Cloud Speed", Range(0.0, 2.0)) = 0.08
+    _CloudShadow("Cloud Self Shadow", Range(0.0, 3.0)) = 0.6
+    _CloudSteps("Cloud Ray Steps", Range(8.0, 64.0)) = 40.0
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _TopColor;
+half4 _BottomColor;
+half4 _CloudColor;
+half4 _CloudShadowColor;
+half _Exponent;
+float _CloudAltitude;
+float _CloudThickness;
+half _CloudCoverage;
+half _CloudDensity;
+float _CloudScale;
+half _CloudDetail;
+float _CloudSpeed;
+half _CloudShadow;
+float _CloudSteps;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float Hash21(float2 p)
+{
+    p = frac(p * float2(123.34, 345.45));
+    p += dot(p, p + 34.345);
+    return frac(p.x * p.y);
+}
+
+float ValueNoise(float2 p)
+{
+    float2 cell = floor(p);
+    float2 local = frac(p);
+    local = local * local * (3.0 - 2.0 * local);
+
+    float a = Hash21(cell);
+    float b = Hash21(cell + float2(1.0, 0.0));
+    float c = Hash21(cell + float2(0.0, 1.0));
+    float d = Hash21(cell + float2(1.0, 1.0));
+    return lerp(lerp(a, b, local.x), lerp(c, d, local.x), local.y);
+}
+
+float CloudOctave(float2 p, float lodStep, float frequency)
+{
+    return lerp(0.5, ValueNoise(p), 1.0 / (1.0 + lodStep * frequency));
+}
+
+float2 CloudFractal(float2 p, float height, float lodStep)
+{
+    float rise = height * 0.30;
+
+    float n0 = CloudOctave(p + rise * float2(0.31, 0.95), lodStep, 1.0);
+    p = p * 2.03 + float2(17.1, -11.7);
+    float n1 = CloudOctave(p + rise * float2(-0.81, 0.59), lodStep, 2.03);
+    p = p * 2.03 + float2(17.1, -11.7);
+    float n2 = CloudOctave(p + rise * float2(0.66, -0.75), lodStep, 4.12);
+    p = p * 2.03 + float2(17.1, -11.7);
+    float n3 = CloudOctave(p + rise * float2(-0.42, -0.91), lodStep, 8.37);
+    p = p * 2.03 + float2(17.1, -11.7);
+    float n4 = CloudOctave(p + rise * float2(0.98, 0.20), lodStep, 16.99);
+
+    float shape = n0 * 0.5 + n1 * 0.25 + n2 * 0.125;
+    float detail = n1 * 0.5 + n2 * 0.25 + n3 * 0.125 + n4 * 0.0625;
+
+    return float2(shape * 1.1428571, detail * 1.0666667);
+}
+
+float CloudShape(float2 p, float height, float lodStep)
+{
+    float rise = height * 0.30;
+
+    float shape = CloudOctave(p + rise * float2(0.31, 0.95), lodStep, 1.0) * 0.5;
+    shape += CloudOctave(p * 2.03 + float2(17.1, -11.7) + rise * float2(-0.81, 0.59), lodStep, 2.03) * 0.25;
+    return shape * 1.3333333;
+}
+
+float CloudHeight(float3 positionWS)
+{
+    return (positionWS.y - _CloudAltitude) / max(_CloudThickness, 0.01);
+}
+
+float CloudRise(float height)
+{
+    float fromMiddle = (height - 0.38) * (height < 0.38 ? 2.9 : 1.6);
+    return fromMiddle * fromMiddle;
+}
+
+float2 CloudPlane(float3 positionWS)
+{
+    float2 wind = _Time.y * _CloudSpeed * float2(1.0, -0.35);
+    return positionWS.xz * _CloudScale + wind;
+}
+
+float CloudCoverageRemap(float value)
+{
+    float threshold = 1.0 - _CloudCoverage;
+    return saturate((value - threshold) / max(1.0 - threshold, 0.05));
+}
+
+float CloudDensity(float3 positionWS, float lodStep)
+{
+    float height = CloudHeight(positionWS);
+    float rise = CloudRise(height);
+    if (rise >= 1.0) return 0.0;
+
+    float2 noise = CloudFractal(CloudPlane(positionWS), height, lodStep);
+    float shape = CloudCoverageRemap(noise.x);
+
+    float detail = _CloudDetail * (0.45 + 0.85 * saturate(height));
+    shape = saturate(shape + (noise.y - 0.5) * detail * 0.45);
+    return saturate(shape - rise);
+}
+
+float CloudDensityCoarse(float3 positionWS, float lodStep)
+{
+    float height = CloudHeight(positionWS);
+    float rise = CloudRise(height);
+    if (rise >= 1.0) return 0.0;
+
+    float shape = CloudShape(CloudPlane(positionWS), height, lodStep);
+    return saturate(CloudCoverageRemap(shape) - rise);
+}
+
+float CloudLight(float3 positionWS, float lodStep)
+{
+    float3 lightDirection = normalize(float3(-0.45, 0.82, 0.28));
+    const int lightSteps = 3;
+
+    float reach = max(_CloudThickness, 0.01) * 0.9;
+    float stride = reach / lightSteps;
+
+    float shadow = 0.0;
+
+    [unroll]
+    for (int i = 0; i < lightSteps; i++)
+    {
+        shadow += CloudDensityCoarse(positionWS + lightDirection * ((i + 0.5) * stride), lodStep);
+    }
+
+    return exp(-shadow * stride * _CloudDensity * _CloudShadow);
+}
+
+half4 RaymarchClouds(float3 originWS, float3 directionWS)
+{
+    float bottom = _CloudAltitude;
+    float top = bottom + max(_CloudThickness, 0.01);
+    float denominator = directionWS.y;
+    if (abs(denominator) < 1e-4) return half4(0.0, 0.0, 0.0, 0.0);
+
+    const float reach = 400.0;
+    float lower = (bottom - originWS.y) / denominator;
+    float upper = (top - originWS.y) / denominator;
+    float enter = max(min(lower, upper), 0.0);
+    float span = max(lower, upper) - enter;
+    float exit = min(enter + span, reach);
+    if (exit <= enter) return half4(0.0, 0.0, 0.0, 0.0);
+
+    int steps = max((int)_CloudSteps, 1);
+    float stride = (exit - enter) / steps;
+    float lodStep = (span / steps) * _CloudScale;
+
+    half fade = (half)smoothstep(0.0, 0.035, abs(denominator));
+    float dither = Hash21(directionWS.xz * 371.7 + directionWS.y * 197.3);
+    float offset = lerp(dither, 0.5, saturate(lodStep));
+
+    half transmittance = half(1.0);
+    half3 scattered = half3(0.0, 0.0, 0.0);
+
+    [loop]
+    for (int i = 0; i < steps; i++)
+    {
+        float3 sampleWS = originWS + directionWS * (enter + (i + offset) * stride);
+        float density = CloudDensity(sampleWS, lodStep) * _CloudDensity;
+        float opticalDepth = density * stride * 0.38;
+        half opacity = (half)(1.0 - exp(-opticalDepth));
+        if (opacity <= half(0.002)) continue;
+
+        half illumination = (half)CloudLight(sampleWS, lodStep);
+        half silver = saturate(illumination + (half)(1.0 - illumination) * half(0.22));
+        half3 cloud = lerp(_CloudShadowColor.rgb, _CloudColor.rgb, silver);
+        scattered += transmittance * cloud * opacity;
+        transmittance *= half(1.0) - opacity;
+        if (transmittance < half(0.01)) break;
+    }
+
+    return half4(scattered, half(1.0) - transmittance) * fade;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 ObjectSpacePosition;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 directionWS = normalize(TransformObjectToWorldDir(IN.ObjectSpacePosition));
+    half skyT = (half)pow(saturate(directionWS.y * 0.5 + 0.5), _Exponent);
+    half3 sky = lerp(_BottomColor.rgb, _TopColor.rgb, skyT);
+    half4 clouds = RaymarchClouds(_WorldSpaceCameraPos, directionWS);
+
+    surface.BaseColor = sky * (half(1.0) - clouds.a) + clouds.rgb;
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.ObjectSpacePosition = TransformWorldToObject(input.positionWS);
+    return output;
+}

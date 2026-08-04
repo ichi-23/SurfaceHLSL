@@ -1,0 +1,675 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Refraction
+@DESCRIPTION
+Canes and bubbles in glass, refracting the room.
+@END
+@SURFACE Transparent
+@BLEND Alpha
+@REQUIRES Depth Opaque
+@PROPERTIES
+    _Tint("Glass Tint", Color) = (0.88, 0.95, 0.98, 1)
+    _Ior("Index of Refraction", Range(1.0, 2.6)) = 1.52
+    _Radius("Sphere Radius, Meters", Range(0.01, 2.0)) = 0.5
+    _Reach("How Far to Look, Meters", Range(0.1, 12.0)) = 6.0
+    _Dispersion("Dispersion", Range(0.0, 1.0)) = 0.30
+    [HDR] _RibbonColor("Ribbon Color", Color) = (0.96, 0.30, 0.22, 1)
+    [HDR] _RibbonColorB("Crossing Ribbon Color", Color) = (0.14, 0.36, 0.95, 1)
+    _Twist("Vane Twist, Radians per Radius", Range(0.0, 3.0)) = 0.68
+    _CaneCount("Vanes", Range(2.0, 16.0)) = 4.0
+    _CoreRadius("Vane Reach", Range(0.0, 1.0)) = 1.0
+    _CoreHeight("Core Height", Range(0.1, 1.0)) = 0.72
+    _RibbonThick("Vane Half Thickness", Range(0.005, 0.2)) = 0.030
+    _CaneAbsorb("Cane Absorption per Meter", Range(0.0, 200.0)) = 110.0
+    [HDR] _CoreAmbient("Cane Ambient", Color) = (0.26, 0.29, 0.34, 1)
+    _Bubbles("Bubbles", Range(0.0, 1.0)) = 1.0
+    _BubbleSize("Bubble Size, Fraction of a Cell", Range(0.05, 0.35)) = 0.26
+    _BubbleCells("Bubble Cells per Radius", Range(2.0, 40.0)) = 16.0
+    _BubbleSpread("Bubble Spread from the Core", Range(0.1, 1.2)) = 0.62
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.96
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _Tint;
+float _Ior;
+float _Radius;
+float _Reach;
+float _Dispersion;
+half4 _RibbonColor;
+half4 _RibbonColorB;
+float _Twist;
+float _CaneCount;
+float _CoreRadius;
+float _CoreHeight;
+float _RibbonThick;
+float _CaneAbsorb;
+half4 _CoreAmbient;
+float _Bubbles;
+float _BubbleSize;
+float _BubbleCells;
+float _BubbleSpread;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float3 ToCore(float3 positionWS);
+float3 ToCoreDir(float3 directionWS);
+float3 FromCore(float3 core);
+float3 FromCoreDir(float3 core);
+
+// The vanes, and the shape is the one the process gives you rather than one that merely looks glassy.
+// A marble of this kind is made by injecting color into the middle of a stream of clear glass, cutting
+// the stream into gobs and rolling each one round. The color goes in at the centre and the roll twists
+// it, so what you end up with is a set of flat blades meeting along the axis and turning as they rise
+// — a star in cross-section, with clear glass all the way out to the skin.
+// Two earlier shapes were wrong about exactly this. A pair of tubes wandering past each other is not
+// made by any process. A ring of ribbons out at a fixed radius is basketwork: it puts the color at the
+// skin, where a real marble has nothing but clear glass, and it never closes at the poles.
+// Folded rather than looped. The vanes sit at even angles, so instead of testing each in turn, the
+// point's own angle is untwisted by the height and wrapped into the nearest vane's slot: one
+// evaluation whatever the count, and the count becomes free.
+// It has to stay a whole number for the same reason the hologram's meridians do — atan2 jumps a full
+// turn at the seam behind the marble, and only an integer number of slots crosses that without a join.
+float CaneField(float3 local, out half3 albedo)
+{
+    // A gentle turn, and gentle is the point. The gob is rolled round after the color goes in, and a
+    // core wound through most of a revolution would not survive that — it would drag the sphere out of
+    // shape. Across the whole ball this is well under half a turn, which is what the process allows.
+    // The pour is not perfectly even, so the reach breathes on a slower turn than the twist.
+    float wander = 0.90 + 0.10 * sin(local.y * 4.7 + 0.7);
+    float count = max(floor(_CaneCount + 0.5), 1.0);
+
+    float around = atan2(local.z, local.x) - local.y * _Twist;
+    float slot = around * count / TWO_PI;
+    float nearest = round(slot);
+    float offAxis = (slot - nearest) * TWO_PI / count;
+
+    // The core's own profile, on its own height, and the second of those is the part that matters.
+    // Taking the profile straight off the sphere — sqrt(1 - y*y) — bounds how far out the vanes reach
+    // but never bounds how high they go, so the spindle closes exactly on the sphere's surface at both
+    // poles and the core touches the skin. Dividing the height through by a fraction first is what
+    // stands the whole thing inside the glass, with clear glass over it and under it as well as around.
+    float rise = local.y / max(_CoreHeight, 1e-3);
+    float profile = sqrt(saturate(1.0 - rise * rise));
+    float reach = length(local.xz);
+
+    // A blade: a slab about its own plane, cut off at how far the color spread. Negative inside both.
+    float sideways = abs(offAxis * reach) - _RibbonThick * profile;
+    float outward = reach - _CoreRadius * wander * profile;
+
+    albedo = frac(nearest * 0.5) < 0.25 ? _RibbonColor.rgb : _RibbonColorB.rgb;
+
+    // And cut against the ball itself, so that whatever the reach and the height are set to, the core
+    // can never leave the glass. With the reach at one the vanes run out to meet the surface exactly at
+    // the waist and this is what holds them there; without it, the pair of them is one careless edit
+    // away from hanging out of the marble again.
+    float insideBall = length(local) - 0.995;
+
+    return max(max(sideways, outward), insideBall);
+}
+
+// The first cane surface the ray meets, if it meets one.
+// A cane is a rod of colored glass laid into the gather and drawn out with it, so it is a solid body
+// with a surface — not a fog. Integrating a density along the ray was the whole trouble with the last
+// version: a volume has no surface to catch the light, so it could only ever come out as a stain
+// hanging in the glass. Finding where the ray first crosses into the cane, and shading that, is what
+// gives it form.
+bool FindCane(float3 entry, float3 direction, float span, float3 centre,
+              out float hitDistance, out float thickness, out half3 albedo)
+{
+    const int steps = 40;
+    float dt = span / steps;
+
+    hitDistance = 0.0;
+    thickness = 0.0;
+    albedo = half3(1.0, 1.0, 1.0);
+
+    for (int i = 1; i <= steps; i++)
+    {
+        float t = dt * i;
+        half3 tried;
+        if (CaneField(ToCore(entry + direction * t), tried) >= 0.0) continue;
+
+        // Inside. The step only brackets the surface, so halve the interval down onto it — taken raw,
+        // every cane would be faceted at the step size and its normal quantised with it.
+        float outside = t - dt;
+        float inside = t;
+        for (int j = 0; j < 5; j++)
+        {
+            float mid = (outside + inside) * 0.5;
+            half3 ignored;
+            if (CaneField(ToCore(entry + direction * mid), ignored) < 0.0) inside = mid;
+            else outside = mid;
+        }
+
+        hitDistance = inside;
+        CaneField(ToCore(entry + direction * inside), albedo);
+
+        // And out the other side, because how far the ray travels inside the colored glass is what
+        // decides how much of the room survives it. A cane is not a painted surface; it is a body with
+        // a depth, and the thin edge of one is nearly clear while its middle is not.
+        float leaves = span;
+        for (int k = i + 1; k <= steps; k++)
+        {
+            float u = dt * k;
+            half3 ignored;
+            if (CaneField(ToCore(entry + direction * u), ignored) >= 0.0) { leaves = u; break; }
+        }
+        thickness = max(leaves - inside, 0.0);
+        return true;
+    }
+    return false;
+}
+
+// The surface normal, from the gradient of the same field — and carried back out to world, because the
+// field is in the marble's space now and the light it is about to be held against is not.
+float3 CaneNormal(float3 local)
+{
+    const float2 e = float2(1.0, -1.0) * 0.0025;
+    half3 ignored;
+    float3 gradient = e.xyy * CaneField(local + e.xyy, ignored) +
+                      e.yyx * CaneField(local + e.yyx, ignored) +
+                      e.yxy * CaneField(local + e.yxy, ignored) +
+                      e.xxx * CaneField(local + e.xxx, ignored);
+    return FromCoreDir(gradient);
+}
+
+// Opaque colored glass, lit and nothing more.
+// No specular, and that is the physics rather than a saving: a cane and the glass it is buried in are
+// both glass, so their indices differ by about a hundredth and there is no Fresnel step at the
+// boundary worth the name. A highlight painted on here is what makes suspended color read as plastic
+// beads set in resin. The only specular a marble has is on its outside, and URP is already putting it
+// there.
+half3 ShadeCane(float3 normalWS, half3 albedo)
+{
+    half towards = (half)saturate(dot(normalWS, _MainLightPosition.xyz));
+    // Wrapped, because the light that reaches a cane has been bent and scattered by a centimetre of
+    // glass on the way in rather than arriving as a clean beam.
+    half wrapped = saturate((towards + half(0.4)) / half(1.4));
+    return albedo * (_MainLightColor.rgb * wrapped + _CoreAmbient.rgb);
+}
+
+// A bubble is a void of air inside the glass, so its wall is a refracting surface in its own right —
+// and an unusually strong one, because the ray arrives at it from the *denser* side. Past about
+// forty-one degrees there is no transmitted ray at all and the wall simply mirrors. That is the whole
+// reason a bubble in glass reads as a silvered bead with a bright rim and a clear middle, rather than
+// as the pale blob a plain density blob gives you.
+// Intersected rather than marched. A sphere is exactly solvable, and a march can only ever smear the
+// very wall whose angle is the thing being asked about — the previous version stepped over the shells
+// entirely and had to be fattened into soft balls before it showed anything at all.
+struct BubbleHit
+{
+    bool hit;
+    float distance;
+    float radius;
+    float3 seat;
+    float3 normal;
+    half mirror;
+};
+
+// A point inside the marble, in the marble's own space, scaled so the surface is at one.
+// The refraction above is world-space work and has to be — it is about where the room is. Everything
+// suspended *inside* is the opposite: it belongs to the marble, and taking its frame from the world
+// would leave the vanes twisting about the world's vertical and standing still while the exhibit was
+// turned. Which is also why the sphere is held out of Batching Static: batching bakes the mesh into
+// world space and leaves this matrix as the identity, and the frame would silently be the world's
+// again with nothing to show that it had happened.
+// Twice, because a Unity sphere is half a unit across in its own space.
+float3 ToCore(float3 positionWS)
+{
+    return TransformWorldToObject(positionWS) * 2.0;
+}
+
+float3 ToCoreDir(float3 directionWS)
+{
+    return normalize(TransformWorldToObjectDir(directionWS, false));
+}
+
+float3 FromCore(float3 core)
+{
+    return TransformObjectToWorld(core * 0.5);
+}
+
+float3 FromCoreDir(float3 core)
+{
+    return normalize(TransformObjectToWorldDir(core, false));
+}
+
+// Three decorrelated values from a lattice cell. Hoskins' hash rather than the usual sin-and-scale,
+// which correlates badly on a regular lattice — the one place it is guaranteed to be used.
+float3 CellHash(int3 cell)
+{
+    float3 p = frac((float3)cell * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.xxy + p.yxx) * p.zyx);
+}
+
+// The bubbles, found by walking the lattice the ray actually crosses instead of by testing a fixed
+// list of them.
+// A named list costs its whole length at every pixel, whether the ray goes near a bubble or not, and
+// the length is a compile-time constant, so "more bubbles" and "more expensive" are the same lever.
+// A lattice inverts that: one bubble per cell, and only the cells the ray passes through are ever
+// looked at. A chord across the marble crosses a dozen or so of them however many bubbles the ball
+// contains, so the count stops being a cost at all and the density becomes a property.
+// Each bubble is jittered inside its own cell and kept small enough to stay there, which is what lets
+// the walk stop at the first hit: cells are visited in order along the ray, so the first bubble struck
+// is the nearest one and there is no need to test the rest.
+BubbleHit NearestBubble(float3 origin, float3 direction, float span, float3 centre)
+{
+    BubbleHit best;
+    best.hit = false;
+    best.distance = span;
+    best.radius = 0.0;
+    best.seat = FromCore(float3(0.0, 0.0, 0.0));
+    best.normal = float3(0.0, 1.0, 0.0);
+    best.mirror = half(0.0);
+
+    float cells = max(_BubbleCells, 1.0);
+    float3 coreDirection = ToCoreDir(direction);
+    float3 localOrigin = ToCore(origin);
+    float localSpan = span / _Radius;
+
+    // Clipped to the core before a single cell is visited. Nothing outside `_BubbleSpread` is ever kept,
+    // so walking the rest of the chord is work spent proving there is nothing there — and it is most of
+    // the chord. Clipping is also what keeps the walk inside its step budget: the lattice has to be
+    // fine to hold a lot of bubbles, and a fine lattice across the whole ball needs far more steps than
+    // any sane cap, so the tail would simply be dropped and the far half of the marble would come out
+    // empty without anything appearing to be wrong.
+    float toCore = dot(localOrigin, coreDirection);
+    float coreOffset = dot(localOrigin, localOrigin) - _BubbleSpread * _BubbleSpread;
+    float coreDisc = toCore * toCore - coreOffset;
+    if (coreDisc < 0.0) return best;
+
+    float coreRoot = sqrt(coreDisc);
+    float enter = max(-toCore - coreRoot, 0.0);
+    float leave = min(-toCore + coreRoot, localSpan);
+    if (leave <= enter) return best;
+
+    float3 walkOrigin = localOrigin + coreDirection * enter;
+    float walkSpan = leave - enter;
+
+    // Amanatides and Woo. `tMax` is how far along the ray each axis' next cell wall lies, `tDelta` how
+    // far apart that axis' walls are; taking the smallest of the three each time steps into exactly
+    // the next cell the ray enters, and never skips one.
+    float3 lattice = walkOrigin * cells;
+    float3 paced = coreDirection * cells;
+    float3 speed = max(abs(paced), 1e-6);
+    float3 heading = paced >= 0.0 ? 1.0 : -1.0;
+
+    int3 cell = (int3)floor(lattice);
+    float3 tMax = ((float3)cell + max(heading, 0.0) - lattice) / (heading * speed);
+    float3 tDelta = 1.0 / speed;
+
+    float travelled = 0.0;
+    // Enough steps to cross the clipped core diagonally at the density above, with room to spare. The
+    // cap has to move whenever the spread or the lattice does: run out of steps and the walk stops
+    // early, which empties the far side of the core and looks like nothing at all is wrong.
+    for (int i = 0; i < 48; i++)
+    {
+        float3 h = CellHash(cell);
+
+        // Kept away from its own walls and small enough not to reach them, so a bubble never spills
+        // into the neighbouring cell and the first hit is always the nearest.
+        float3 seat = ((float3)cell + 0.36 + h * 0.28) / cells;
+        // Sizes spread the whole way down from the set size to a twentieth of it, and squared on the
+        // way so that the small ones are the common case and a full-size bubble is a rarity. Drawn
+        // uniformly instead, every bubble comes out middling and the field reads as one grain rather
+        // than as glass with a history. `_BubbleSize` is the ceiling now, not the size.
+        float roll = frac(h.x * 7.13 + h.y);
+        float wall = _BubbleSize * lerp(0.05, 1.0, roll * roll) / cells;
+
+        // Thinned at both ends. The outer taper is what keeps the seed bubbles inside the core rather
+        // than out at the skin; the inner one holds the very middle back.
+        // Holding the middle back is not only a look. Piling bubbles at the centre buys density that
+        // cannot be seen: every ray through the middle meets several of them and only the nearest is
+        // ever drawn, so the rest are paid for and thrown away. The same bubbles moved outward each get
+        // a ray to themselves.
+        // Halved on top of that, because a lattice with every cell filled reads as a lattice: evenly
+        // spaced, evenly sized, and unmistakably a grid seen end on. Leaving half of them empty is what
+        // turns it back into scatter.
+        float reach = length(seat) / max(_BubbleSpread, 1e-4);
+        float outer = smoothstep(1.0, 0.78, reach);
+        float inner = smoothstep(0.0, 0.45, reach);
+        // The last factor is occupancy, and it is the lever for how many rather than how big: it empties
+        // cells without touching the size of what is in the ones that stay. Coarsening the lattice would
+        // thin them too, but a bubble is sized as a fraction of its cell, so that would swell every
+        // survivor at the same time.
+        // It also has to come down whenever the spread goes up: widening the region cubes the cell
+        // count, so leaving it alone does not move bubbles outward, it adds several times as many and
+        // fills the ball.
+        float keep = outer * lerp(0.30, 1.0, inner) * 0.17;
+        if (frac(h.z * 13.7 + h.x) < keep)
+        {
+            float3 toSeat = walkOrigin - seat;
+            float half_b = dot(toSeat, direction);
+            float c = dot(toSeat, toSeat) - wall * wall;
+            float disc = half_b * half_b - c;
+            if (disc >= 0.0)
+            {
+                float t = -half_b - sqrt(disc);
+                if (t > 1e-4 && t < walkSpan)
+                {
+                    best.hit = true;
+                    // Back onto the original ray, which the walk started part of the way along.
+                    best.distance = (t + enter) * _Radius;
+                    best.radius = wall * _Radius;
+                    best.seat = FromCore(seat);
+                    break;
+                }
+            }
+        }
+
+        if (tMax.x < tMax.y && tMax.x < tMax.z)
+        {
+            travelled = tMax.x; cell.x += (int)heading.x; tMax.x += tDelta.x;
+        }
+        else if (tMax.y < tMax.z)
+        {
+            travelled = tMax.y; cell.y += (int)heading.y; tMax.y += tDelta.y;
+        }
+        else
+        {
+            travelled = tMax.z; cell.z += (int)heading.z; tMax.z += tDelta.z;
+        }
+        if (travelled > walkSpan) break;
+    }
+
+    if (best.hit)
+    {
+        // Worked out once, on the winner, rather than inside the loop on every candidate that was
+        // about to be thrown away.
+        // Fresnel proper rather than Schlick, because Schlick has nothing to say about the case that
+        // matters here: it never reaches one, and the whole character of a bubble is the angle past
+        // which everything is turned back.
+        best.normal = normalize(origin + direction * best.distance - best.seat);
+
+        float cosIn = saturate(dot(-direction, best.normal));
+        float sinOut2 = _Ior * _Ior * (1.0 - cosIn * cosIn);
+
+        if (sinOut2 >= 1.0)
+        {
+            best.mirror = half(1.0);
+        }
+        else
+        {
+            float cosOut = sqrt(1.0 - sinOut2);
+            float perpendicular = (_Ior * cosIn - cosOut) / (_Ior * cosIn + cosOut);
+            float parallel = (_Ior * cosOut - cosIn) / (_Ior * cosOut + cosIn);
+            best.mirror = (half)(0.5 * (perpendicular * perpendicular + parallel * parallel));
+        }
+    }
+    return best;
+}
+
+
+struct GlassPath
+{
+    float3 inside;
+    float chord;
+    float3 exitPoint;
+    float3 exitNormal;
+};
+
+GlassPath TraceGlass(float3 positionWS, float3 incident, float3 normal, float ior, float3 centre)
+{
+    GlassPath path;
+    path.inside = refract(incident, normal, rcp(max(ior, 1.0)));
+    path.chord = -2.0 * _Radius * dot(path.inside, normal);
+    path.exitPoint = positionWS + path.inside * path.chord;
+    path.exitNormal = normalize(path.exitPoint - centre);
+    return path;
+}
+
+// The direction the ray leaves on. Leaving the denser medium can reflect instead of refracting, and
+// `refract` answers zero when it does; those are the grazing rays the Fresnel term is already handing
+// over to the reflection.
+float3 LeavingDirection(GlassPath path, float ior)
+{
+    float3 leaving = refract(path.inside, -path.exitNormal, max(ior, 1.0));
+    return all(leaving == 0.0) ? path.inside : leaving;
+}
+
+float2 ProjectToScreen(float3 positionWS, out float eyeDepth)
+{
+    float4 clip = TransformWorldToHClip(positionWS);
+    float4 screen = ComputeScreenPos(clip);
+    // After the projection w is the distance along the view axis, which saves a second transform.
+    eyeDepth = max(screen.w, 1e-5);
+    return screen.xy / eyeDepth;
+}
+
+// Where the ray leaving the glass actually meets the scene, found by walking it against the depth
+// buffer rather than by assuming the world sits a fixed distance behind.
+// The assumption is what a fixed reach costs: everything behind the marble then shifts by the same
+// parallax whatever its distance, which is exactly the tell that something is not really being
+// refracted — the near podium and the far wall slide together. Marching finds each of them where it
+// is. `outDistance` comes back so the other two wavelengths can be projected to the same hit without
+// paying for the walk three times over.
+float2 TraceToScene(float3 originWS, float3 direction, float2 straight, float glassEye,
+                    out float outDistance)
+{
+    const int steps = 20;
+    float stride = _Reach / steps;
+
+    float2 uv = straight;
+    outDistance = _Reach;
+    for (int i = 1; i <= steps; i++)
+    {
+        float travelled = stride * i;
+        float rayEye;
+        float2 candidate = ProjectToScreen(originWS + direction * travelled, rayEye);
+
+        // Loaded rather than sampled. A sample works out its own mip from screen derivatives, and
+        // asking for those inside a loop that can leave early is asking for a gradient the hardware
+        // cannot supply — the compiler warns and unrolls to cover for it. A depth read wants no
+        // filtering and no mip anyway, so loading the texel is both quieter and more nearly right.
+        float sceneEye = LinearEyeDepth(LoadSceneDepth(uint2(candidate * _ScreenParams.xy)), _ZBufferParams);
+
+        // Anything nearer than the glass is standing in front of it rather than behind, and the bend
+        // has only dragged it into view. That is what smears objects that are not in the picture.
+        if (sceneEye < glassEye) continue;
+
+        if (rayEye >= sceneEye)
+        {
+            // The step only brackets the crossing; taken as the answer it quantises every hit to the
+            // stride, which rules the background into bands the width of one step. Half the interval
+            // five times over and the hit lands within a thirty-second of it, for five depth reads
+            // against the twenty the walk already spent.
+            float near = travelled - stride;
+            float far = travelled;
+            for (int j = 0; j < 5; j++)
+            {
+                float mid = (near + far) * 0.5;
+                float midEye;
+                float2 midUV = ProjectToScreen(originWS + direction * mid, midEye);
+                float midScene = LinearEyeDepth(LoadSceneDepth(uint2(midUV * _ScreenParams.xy)), _ZBufferParams);
+                if (midEye >= midScene) far = mid;
+                else near = mid;
+            }
+
+            float hitEye;
+            outDistance = far;
+            return ProjectToScreen(originWS + direction * far, hitEye);
+        }
+        uv = candidate;
+    }
+    return uv;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float3 WorldSpacePosition;
+    float3 WorldSpaceNormal;
+    float3 WorldSpaceViewDirection;
+    float EyeDepth;
+    float2 ScreenUV;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+half3 BehindAt(float2 uv, float2 straight, float glassEye)
+{
+    float sampledEye = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
+    return (half3)SampleSceneColor(sampledEye < glassEye ? straight : uv);
+}
+
+// Any ray, from anywhere inside the marble, carried out through the wall and on until it meets the
+// scene. This is what a bubble needs and what it did not have: knowing that a wall reflects most of
+// the light at a grazing angle says nothing about *what* it reflects, and a reflectance painted flat
+// white is a drawn ring rather than a bubble. What a bubble reflects is the inside of the marble and,
+// through it, the room — so the reflected ray is followed out exactly like the primary one is.
+// The origin is inside the sphere rather than on it, so the chord shortcut does not apply and the
+// intersection is solved the long way.
+half3 RayThroughGlass(float3 origin, float3 direction, float3 centre, float2 straightUV, float glassEye)
+{
+    float3 toCentre = origin - centre;
+    float half_b = dot(toCentre, direction);
+    float c = dot(toCentre, toCentre) - _Radius * _Radius;
+    float t = -half_b + sqrt(max(half_b * half_b - c, 1e-8));
+
+    float3 exitPoint = origin + direction * t;
+    float3 exitNormal = normalize(exitPoint - centre);
+
+    float3 leaving = refract(direction, -exitNormal, max(_Ior, 1.0));
+    leaving = all(leaving == 0.0) ? direction : leaving;
+
+    float reached;
+    float2 uv = TraceToScene(exitPoint, leaving, straightUV, glassEye, reached);
+    return BehindAt(uv, straightUV, glassEye);
+}
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 normal = normalize(IN.WorldSpaceNormal);
+    float3 view = IN.WorldSpaceViewDirection;
+    float3 incident = -view;
+    float3 centre = IN.WorldSpacePosition - normal * _Radius;
+
+    float spread = _Dispersion * 0.02;
+    GlassPath red = TraceGlass(IN.WorldSpacePosition, incident, normal, _Ior * (1.0 - spread), centre);
+    GlassPath green = TraceGlass(IN.WorldSpacePosition, incident, normal, _Ior, centre);
+    GlassPath blue = TraceGlass(IN.WorldSpacePosition, incident, normal, _Ior * (1.0 + spread), centre);
+
+    // A bubble on the way through changes where the ray goes, so it is settled before the background
+    // is fetched rather than painted over it afterwards.
+    BubbleHit bubble = NearestBubble(IN.WorldSpacePosition, green.inside, green.chord, centre);
+    float interiorSpan = _Bubbles > 0.0 && bubble.hit ? bubble.distance : green.chord;
+
+    half3 behind;
+    if (_Bubbles > 0.0 && bubble.hit)
+    {
+        // Reflected off the wall of the void, back through the glass and out. What comes back is the
+        // room seen in a tiny convex mirror, which is what a bubble in glass actually shows.
+        half3 mirrored = RayThroughGlass(IN.WorldSpacePosition + green.inside * bubble.distance,
+                                         reflect(green.inside, bubble.normal), centre,
+                                         IN.ScreenUV, IN.EyeDepth);
+
+        // And the part that gets through: glass into air, across the void, air back into glass. Two
+        // more surfaces, and the reason the middle of a bubble is not simply clear — it is a little
+        // diverging lens, so the background behind it is displaced rather than merely visible.
+        float3 intoAir = refract(green.inside, bubble.normal, max(_Ior, 1.0));
+
+        half3 transmitted;
+        if (all(intoAir == 0.0))
+        {
+            // Past the critical angle nothing crosses at all, and the wall is a pure mirror.
+            transmitted = mirrored;
+        }
+        else
+        {
+            float across = -2.0 * bubble.radius * dot(intoAir, bubble.normal);
+            float3 farSide = IN.WorldSpacePosition + green.inside * bubble.distance + intoAir * across;
+            float3 farNormal = normalize(farSide - bubble.seat);
+
+            float3 backIntoGlass = refract(intoAir, -farNormal, rcp(max(_Ior, 1.0)));
+            backIntoGlass = all(backIntoGlass == 0.0) ? intoAir : backIntoGlass;
+
+            transmitted = RayThroughGlass(farSide, backIntoGlass, centre, IN.ScreenUV, IN.EyeDepth);
+        }
+
+        // Fresnel splits the two, and it sums to one: a wall does not absorb, it chooses.
+        behind = lerp(transmitted, mirrored, bubble.mirror);
+    }
+    else
+    {
+        // The middle wavelength does the walking and the other two are projected to the distance it
+        // found. Three marches would buy a slightly truer fringe for three times the depth sampling,
+        // and the fringe is a few pixels wide either way.
+        float hit;
+        float2 uvG = TraceToScene(green.exitPoint, LeavingDirection(green, _Ior), IN.ScreenUV, IN.EyeDepth, hit);
+
+        float ignored;
+        float2 uvR = ProjectToScreen(red.exitPoint + LeavingDirection(red, _Ior * (1.0 - spread)) * hit, ignored);
+        float2 uvB = ProjectToScreen(blue.exitPoint + LeavingDirection(blue, _Ior * (1.0 + spread)) * hit, ignored);
+
+        behind.r = BehindAt(uvR, IN.ScreenUV, IN.EyeDepth).r;
+        behind.g = BehindAt(uvG, IN.ScreenUV, IN.EyeDepth).g;
+        behind.b = BehindAt(uvB, IN.ScreenUV, IN.EyeDepth).b;
+    }
+
+    // The canes are searched only as far as the bubble, since past it the ray is no longer this one.
+    float caneDistance, caneThickness;
+    half3 caneAlbedo;
+    bool struckCane = FindCane(IN.WorldSpacePosition, green.inside, interiorSpan, centre,
+                               caneDistance, caneThickness, caneAlbedo);
+
+    half3 through = behind * _Tint.rgb;
+    if (struckCane)
+    {
+        // Beer-Lambert through the cane. A colored glass is colored because it absorbs everything else,
+        // so what it takes out is the complement of its own color, and it takes out more of it the
+        // further the ray has to go. That single fact is most of what separates glass from plastic
+        // here: the thin edge of a cane stays nearly clear and the room shows through it, the middle
+        // goes to full color, and the gradient between the two is the body of the thing.
+        // The ray is not bent on the way in. A cane and the glass around it are both glass and their
+        // indices differ by about a hundredth, so it passes straight through — which is also why the
+        // background traced earlier is still the right background to be absorbing.
+        half3 absorption = (half3(1.0, 1.0, 1.0) - caneAlbedo) * (half)(_CaneAbsorb * caneThickness);
+        half3 survives = exp(-absorption);
+
+        float3 caneLocal = (IN.WorldSpacePosition + green.inside * caneDistance - centre) / _Radius;
+        half3 scattered = ShadeCane(CaneNormal(caneLocal), caneAlbedo);
+
+        // What is not transmitted was scattered back out, which is the lit surface.
+        through = behind * _Tint.rgb * survives + scattered * (half3(1.0, 1.0, 1.0) - survives);
+    }
+
+    half facing = (half)saturate(dot(normal, view));
+    half fresnel = half(0.04) + half(0.96) * (half)pow(1.0 - facing, 5.0);
+
+    surface.BaseColor = half3(0.0, 0.0, 0.0);
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = through * (half(1.0) - fresnel);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.WorldSpacePosition = input.positionWS;
+    output.WorldSpaceNormal = normalize(input.normalWS);
+    output.WorldSpaceViewDirection = GetWorldSpaceNormalizeViewDir(input.positionWS);
+    output.EyeDepth = -TransformWorldToView(input.positionWS).z;
+    output.ScreenUV = input.positionCS.xy / _ScreenParams.xy;
+    return output;
+}

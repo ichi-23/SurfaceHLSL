@@ -1,0 +1,45 @@
+# Unity writes LF and this repository stores LF, so pin it rather than leaving it to each
+# contributor's core.autocrlf. Without this, ProjectSettings and scene files come back as
+# whole-file diffs on a Windows checkout.
+* text=auto eol=lf
+
+# Unity's YAML assets. unityyamlmerge is the Smart Merge tool that ships with the Editor; a merge
+# without it corrupts scenes and prefabs. Point git at it once per machine:
+#   git config merge.unityyamlmerge.driver '"<Editor>/Data/Tools/UnityYAMLMerge.exe" merge -p %O %A %B %A'
+*.unity           text eol=lf merge=unityyamlmerge
+*.prefab          text eol=lf merge=unityyamlmerge
+*.asset           text eol=lf merge=unityyamlmerge
+*.mat             text eol=lf merge=unityyamlmerge
+*.anim            text eol=lf merge=unityyamlmerge
+*.controller      text eol=lf merge=unityyamlmerge
+*.physicMaterial  text eol=lf merge=unityyamlmerge
+*.meta            text eol=lf
+
+# The exception to the rule above. Force Text serialization does not reach the lighting cache: this
+# one is binary whatever the project setting says, so `*.asset text eol=lf` would rewrite bytes in it
+# on checkout. `binary` is -text -diff, which is what it needs.
+LightingData.asset binary -eol
+
+# Source
+*.cs              text eol=lf diff=csharp
+*.hlsl            text eol=lf
+*.surfacehlsl     text eol=lf
+*.shader          text eol=lf
+*.template        text eol=lf
+*.md              text eol=lf
+*.json            text eol=lf
+*.asmdef          text eol=lf
+*.inputactions    text eol=lf
+.gitattributes    text eol=lf
+.gitignore        text eol=lf
+
+# Binary. Listing these keeps git from trying to diff or normalise them.
+*.png             binary
+*.jpg             binary
+*.jpeg            binary
+*.gif             binary
+*.tga             binary
+*.psd             binary
+*.fbx             binary
+*.dll             binary
+*.unitypackage    binary

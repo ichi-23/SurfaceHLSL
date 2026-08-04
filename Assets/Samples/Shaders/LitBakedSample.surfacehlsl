@@ -1,0 +1,56 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Baked
+@DESCRIPTION
+A Cornell box whose walls bleed color into the bake.
+@END
+@PROPERTIES
+    [MainColor] _BaseColor("Color", Color) = (0.82, 0.80, 0.76, 1)
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.12
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    surface.BaseColor = _BaseColor.rgb;
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    return output;
+}

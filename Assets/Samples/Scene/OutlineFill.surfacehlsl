@@ -1,0 +1,45 @@
+/*
+@SHADER Hidden/SurfaceHLSL/Scene/Outline Fill
+@DESCRIPTION
+Scene furniture: the flat body an outline wraps.
+@END
+@LIGHTING Unlit
+@PROPERTIES
+    [MainColor] _BaseColor("Body Color", Color) = (0.95, 0.78, 0.28, 1)
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+struct SurfaceDescriptionInputs
+{
+    float4 uv0;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    surface.BaseColor = _BaseColor.rgb;
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.uv0 = input.texCoord0;
+    return output;
+}

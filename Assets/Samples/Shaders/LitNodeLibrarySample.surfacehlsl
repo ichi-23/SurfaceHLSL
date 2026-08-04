@@ -1,0 +1,157 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Node Library
+@DESCRIPTION
+A mosaic raised into relief by six ShaderGraph nodes.
+@END
+@NODES Unity_Twirl_float Unity_Voronoi_Deterministic_float Unity_Voronoi_RandomVector_Deterministic_float Unity_Posterize_float Unity_Hue_Degrees_float Unity_Remap_float Unity_GradientNoise_Deterministic_float
+@PROPERTIES
+    [MainColor] _BaseColor("Base Color", Color) = (0.98, 0.62, 0.74, 1)
+    _CellDensity("Cells across the Pane", Float) = 5.0
+    _Groups("Color Groups", Range(2.0, 12.0)) = 10.0
+    _HueSpread("Hue Spread, Degrees", Range(0.0, 360.0)) = 200.0
+    _RimShade("Rim Shade", Range(0.0, 1.0)) = 0.84
+    _Twirl("Twirl", Range(-2.0, 2.0)) = 0.35
+    _TwirlSwing("Twirl Swing", Range(0.0, 1.0)) = 0.22
+    _CellDrift("Cell Drift, Turns per Second", Float) = 0.09
+    _Bevel("Tile Bevel, Cells", Range(0.01, 0.4)) = 0.10
+    _Plateau("Tile Doming Falloff", Range(0.5, 12.0)) = 4.0
+    _Doming("Tile Doming", Range(0.0, 1.0)) = 0.55
+    _Relief("Relief Strength", Range(0.0, 0.1)) = 0.06
+    _Grain("Grain, Color Only", Range(0.0, 1.0)) = 0.10
+    _GrainScale("Grain Scale", Float) = 5.0
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.45
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+float _CellDensity;
+float _Groups;
+float _HueSpread;
+float _RimShade;
+float _Twirl;
+float _TwirlSwing;
+float _CellDrift;
+float _Bevel;
+float _Plateau;
+float _Doming;
+float _Relief;
+float _Grain;
+float _GrainScale;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+void VoronoiTile(float2 uv, float angleOffset, float density, out float toSite, out float toWall)
+{
+    float2 cell = floor(uv * density);
+    float2 local = frac(uv * density);
+
+    float2 nearest = float2(0.0, 0.0);
+    toSite = 8.0;
+    for (int y = -1; y <= 1; y++)
+    {
+        for (int x = -1; x <= 1; x++)
+        {
+            float2 lattice = float2(x, y);
+            float2 site = lattice + Unity_Voronoi_RandomVector_Deterministic_float(lattice + cell, angleOffset);
+            float d = distance(site, local);
+            if (d < toSite) { toSite = d; nearest = site; }
+        }
+    }
+
+    toWall = 8.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float2 lattice = float2(i, j);
+            float2 site = lattice + Unity_Voronoi_RandomVector_Deterministic_float(lattice + cell, angleOffset);
+            float2 toOther = site - nearest;
+            float span = length(toOther);
+            if (span > 1e-4) toWall = min(toWall, dot((nearest + site) * 0.5 - local, toOther / span));
+        }
+    }
+}
+
+float TileHeight(float2 uv, float twirl, float angleOffset)
+{
+    float2 warped;
+    Unity_Twirl_float(uv, float2(0.5, 0.5), twirl, float2(0.0, 0.0), warped);
+
+    float toSite, toWall;
+    VoronoiTile(warped, angleOffset, _CellDensity, toSite, toWall);
+
+    float tile = smoothstep(0.0, _Bevel, toWall);
+    float mound = exp2(-toSite * toSite * _Plateau);
+    return tile * lerp(1.0, mound, _Doming);
+}
+
+struct SurfaceDescriptionInputs
+{
+    float4 uv0;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float twirl = _Twirl + sin(_Time.y * 0.35) * _TwirlSwing;
+
+    float2 warped;
+    Unity_Twirl_float(IN.uv0.xy, float2(0.5, 0.5), twirl, float2(0.0, 0.0), warped);
+
+    float angle = 6.0 + _Time.y * _CellDrift * TWO_PI;
+    float distanceToCenter, cellId;
+    Unity_Voronoi_Deterministic_float(warped, angle, _CellDensity, distanceToCenter, cellId);
+
+    float group;
+    Unity_Posterize_float(cellId, _Groups, group);
+
+    float3 pane;
+    Unity_Hue_Degrees_float(_BaseColor.rgb, group * _HueSpread, pane);
+
+    float dome;
+    Unity_Remap_float(distanceToCenter, float2(0.1, 0.9), float2(1.0, _RimShade), dome);
+
+    float grain;
+    Unity_GradientNoise_Deterministic_float(warped * _GrainScale + float2(0.0, _Time.y * 0.02), 7.0, grain);
+
+    const float delta = 0.0025;
+    float height = TileHeight(IN.uv0.xy, twirl, angle);
+    float alongU = TileHeight(IN.uv0.xy + float2(delta, 0.0), twirl, angle);
+    float alongV = TileHeight(IN.uv0.xy + float2(0.0, delta), twirl, angle);
+    float2 slope = float2(alongU - height, alongV - height) / delta;
+
+    float3 normalTS = normalize(float3(-slope * _Relief, 1.0));
+
+    surface.BaseColor = (half3)(pane * saturate(dome)) * lerp(half(1.0) - (half)_Grain, half(1.0), (half)grain);
+    surface.NormalTS = (half3)normalTS;
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.uv0 = input.texCoord0;
+    return output;
+}

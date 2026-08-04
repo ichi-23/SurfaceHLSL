@@ -1,0 +1,118 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Ripple
+@DESCRIPTION
+A vertex wave that ripples the shadow with it.
+@END
+@PROPERTIES
+    [MainColor] _BaseColor("Color", Color) = (0.16, 0.42, 0.62, 1)
+    _CrestColor("Crest Color", Color) = (0.72, 0.90, 0.98, 1)
+    _Amplitude("Amplitude", Float) = 0.1
+    _Frequency("Frequency", Float) = 14.0
+    _Speed("Speed", Float) = 3.0
+    _Falloff("Falloff", Float) = 1.5
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.8
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _CrestColor;
+float _Amplitude;
+float _Frequency;
+float _Speed;
+float _Falloff;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float RippleHeight(float2 p)
+{
+    float r = length(p);
+    return _Amplitude * sin(r * _Frequency - _Time.y * _Speed) * exp(-r * _Falloff);
+}
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    float3 position = IN.ObjectSpacePosition;
+    const float eps = 0.01;
+    float height = RippleHeight(position.xz);
+    float heightX = RippleHeight(position.xz + float2(eps, 0.0));
+    float heightZ = RippleHeight(position.xz + float2(0.0, eps));
+
+    description.Position = position + float3(0.0, height, 0.0);
+    description.Normal = normalize(float3(-(heightX - height) / eps, 1.0, -(heightZ - height) / eps));
+    description.Tangent = normalize(float3(1.0, (heightX - height) / eps, 0.0));
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    return output;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float3 ObjectSpacePosition;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    half crest = (half)saturate(IN.ObjectSpacePosition.y / max(_Amplitude, 1e-3) * 0.5 + 0.5);
+
+    surface.BaseColor = lerp(_BaseColor.rgb, _CrestColor.rgb, crest);
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.ObjectSpacePosition = TransformWorldToObject(input.positionWS);
+    return output;
+}

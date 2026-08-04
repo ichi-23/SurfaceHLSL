@@ -1,0 +1,70 @@
+/*
+@SHADER Hidden/SurfaceHLSL/Icon
+@DESCRIPTION
+Renders this package's icon.
+@END
+@PROPERTIES
+    _Saturation("Saturation", Range(0.0, 1.0)) = 1.0
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.85
+    _RimBoost("Rim Boost", Range(0.0, 2.0)) = 0.45
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half _Saturation;
+half _Smoothness;
+half _RimBoost;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float3 WorldSpaceNormal;
+    float3 WorldSpaceViewDirection;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 normal = normalize(IN.WorldSpaceNormal);
+
+    float hue = frac(atan2(normal.y, normal.x) / (2.0 * PI));
+
+    float fresnel = pow(1.0 - saturate(dot(normal, normalize(IN.WorldSpaceViewDirection))), 3.0);
+
+    half3 wheel = HsvToRgb(half3(hue, _Saturation, 0.8));
+
+    surface.BaseColor = wheel;
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = wheel * (half)(_RimBoost * fresnel);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.WorldSpaceNormal = input.normalWS;
+    output.WorldSpaceViewDirection = GetWorldSpaceNormalizeViewDir(input.positionWS);
+    return output;
+}

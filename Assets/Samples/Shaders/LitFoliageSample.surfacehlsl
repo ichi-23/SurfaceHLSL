@@ -1,0 +1,251 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Foliage
+@DESCRIPTION
+A two-sided cutout leaf, veined and bending in wind.
+@END
+@CULL Off
+@NORMAL World
+@FEATURES FrontFace AlphaClip
+@NODES Unity_SimpleNoise_Deterministic_float
+@PROPERTIES
+    [MainColor] _BaseColor("Color", Color) = (0.18, 0.38, 0.15, 1)
+    _TipColor("Tip Color", Color) = (0.46, 0.68, 0.26, 1)
+    _BackTint("Back Face Tint", Color) = (0.72, 0.82, 0.62, 1)
+    _VeinColor("Vein Color", Color) = (0.64, 0.80, 0.38, 1)
+    _EdgeNoiseScale("Edge Noise Scale", Float) = 88.0
+    _EdgeNoise("Edge Noise", Range(0.0, 0.2)) = 0.045
+    _VeinCount("Lateral Veins", Float) = 7.0
+    _VeinSlant("Vein Slant", Range(0.0, 3.0)) = 1.15
+    _VeinSharpness("Vein Sharpness", Range(1.0, 16.0)) = 6.0
+    _MidribWidth("Midrib Width", Range(1.0, 400.0)) = 90.0
+    _VeinRelief("Vein Relief", Range(0.0, 0.1)) = 0.03
+    _VeinTint("Vein Tint", Range(0.0, 1.0)) = 0.5
+    _Cutoff("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.25
+    _WindHeading("Wind Heading, Degrees", Range(0.0, 360.0)) = 35.0
+    _WindStrength("Wind Strength, Meters", Range(0.0, 0.4)) = 0.075
+    _WindSpeed("Wind Speed", Range(0.0, 6.0)) = 1.6
+    _WindWave("Wind Wave, Cycles per Meter", Range(0.0, 2.0)) = 0.5
+    _WindGust("Gust", Range(0.0, 1.0)) = 0.45
+    _WindVary("Per-Plant Variation", Range(0.0, 1.0)) = 1.0
+    _WindSpread("Per-Plant Lean, Degrees", Range(0.0, 60.0)) = 24.0
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _TipColor;
+half4 _BackTint;
+half4 _VeinColor;
+float _EdgeNoiseScale;
+float _EdgeNoise;
+float _VeinCount;
+float _VeinSlant;
+float _VeinSharpness;
+float _MidribWidth;
+float _VeinRelief;
+half _VeinTint;
+half _Cutoff;
+half _Smoothness;
+float _WindHeading;
+float _WindStrength;
+float _WindSpeed;
+float _WindWave;
+float _WindGust;
+float _WindVary;
+float _WindSpread;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+#define SURFACEHLSL_CUSTOM_VERTEX
+
+struct VertexDescriptionInputs
+{
+    float3 ObjectSpaceNormal;
+    float3 ObjectSpaceTangent;
+    float3 ObjectSpacePosition;
+    float2 uv0;
+};
+
+struct VertexDescription
+{
+    float3 Position;
+    float3 Normal;
+    float3 Tangent;
+};
+
+VertexDescription VertexDescriptionFunction(VertexDescriptionInputs IN)
+{
+    VertexDescription description = (VertexDescription)0;
+
+    float up = saturate(IN.uv0.y);
+
+    float3 positionWS = TransformObjectToWorld(IN.ObjectSpacePosition);
+
+    float3 rootWS = float3(UNITY_MATRIX_M._m03, UNITY_MATRIX_M._m13, UNITY_MATRIX_M._m23);
+    float2 seed = frac(sin(float2(dot(rootWS.xz, float2(12.9898, 78.233)),
+                                  dot(rootWS.xz, float2(39.3468, 11.135)))) * float2(43758.5453, 24634.6345));
+
+    float rate = lerp(1.0, lerp(0.72, 1.32, seed.x), _WindVary);
+    float reach = lerp(1.0, lerp(0.68, 1.30, seed.y), _WindVary);
+    float lean = radians(_WindSpread) * (seed.y * 2.0 - 1.0) * _WindVary;
+
+    float2 heading = float2(cos(radians(_WindHeading) + lean), sin(radians(_WindHeading) + lean));
+    float travel = dot(positionWS.xz, heading) * _WindWave
+                 - _Time.y * _WindSpeed * rate
+                 + seed.x * TWO_PI * _WindVary;
+    float sway = sin(travel) + _WindGust * sin(travel * 2.37 + 1.7);
+
+    float3 offsetWS = float3(heading.x, 0.0, heading.y) * (sway * _WindStrength * reach * up * up);
+
+    description.Position = IN.ObjectSpacePosition + TransformWorldToObjectDir(offsetWS, false);
+    description.Normal = IN.ObjectSpaceNormal;
+    description.Tangent = IN.ObjectSpaceTangent;
+    return description;
+}
+
+VertexDescriptionInputs BuildVertexDescriptionInputs(Attributes input)
+{
+    VertexDescriptionInputs output;
+    ZERO_INITIALIZE(VertexDescriptionInputs, output);
+    output.ObjectSpaceNormal = input.normalOS;
+    output.ObjectSpaceTangent = input.tangentOS.xyz;
+    output.ObjectSpacePosition = input.positionOS;
+    output.uv0 = input.uv0.xy;
+    return output;
+}
+
+struct Blade
+{
+    float field;    // above zero inside the blade
+    float along;    // 0 at the root, 1 at the tip
+    float across;   // 0 on the midrib, +-1 at the edges
+};
+
+Blade LeafBlade(float2 uv, float2 root, float angle, float length, float halfWidth)
+{
+    Blade blade;
+
+    float2 p = uv - root;
+
+    float sn, cs;
+    sincos(angle, sn, cs);
+    p = float2(p.x * cs + p.y * sn, -p.x * sn + p.y * cs);
+
+    float along = p.y / max(length, 1e-4);
+
+    float width = halfWidth * pow(saturate(sin(PI * saturate(along))), 0.75) * (1.0 - 0.35 * along);
+
+    blade.field = (along < 0.0 || along > 1.0) ? -1.0 : width - abs(p.x);
+    blade.along = saturate(along);
+    blade.across = p.x / max(width, halfWidth * 0.0625);
+    return blade;
+}
+
+float VeinHeight(float across, float along)
+{
+    float midrib = exp2(-across * across * _MidribWidth) * (1.0 - along * 0.6);
+
+    float chevron = along * _VeinCount - abs(across) * _VeinSlant;
+    float ridge = pow(saturate(0.5 + 0.5 * cos(TWO_PI * chevron)), _VeinSharpness);
+    float lateral = ridge * saturate(across * across * 8.0) * saturate(1.4 - abs(across) * 1.4);
+
+    return midrib + lateral * 0.7;
+}
+
+float VeinHeight(Blade leaf)
+{
+    return VeinHeight(leaf.across, leaf.along);
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 WorldSpaceNormal;
+    float3 WorldSpaceTangent;
+    float3 WorldSpaceBitangent;
+    float4 uv0;
+    float FaceSign;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalWS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+Blade WinningBlade(float2 uv)
+{
+    Blade leaf = LeafBlade(uv, float2(0.50, 0.04), -0.42, 0.66, 0.13);
+    Blade other = LeafBlade(uv, float2(0.50, 0.02), 0.0, 0.92, 0.15);
+    if (other.field > leaf.field) leaf = other;
+    other = LeafBlade(uv, float2(0.50, 0.04), 0.42, 0.70, 0.13);
+    if (other.field > leaf.field) leaf = other;
+    return leaf;
+}
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float2 uv = IN.uv0.xy;
+
+    Blade leaf = WinningBlade(uv);
+
+    float edge;
+    Unity_SimpleNoise_Deterministic_float(uv, _EdgeNoiseScale, edge);
+    float field = leaf.field - (edge / 0.875 - 0.5) * _EdgeNoise;
+
+    half alpha = (half)saturate(0.5 + field * 45.0);
+
+    half isBack = IN.FaceSign < 0.0 ? half(1.0) : half(0.0);
+
+    float veins = VeinHeight(leaf.across, leaf.along);
+
+    float3 faceNormal = IN.WorldSpaceNormal * IN.FaceSign;
+
+    const float delta = 0.0022;
+    float alongU = VeinHeight(WinningBlade(uv + float2(delta, 0.0)));
+    float alongV = VeinHeight(WinningBlade(uv + float2(0.0, delta)));
+    float2 slope = float2(alongU - veins, alongV - veins) / delta;
+    slope = clamp(slope, -60.0, 60.0);
+
+    float3 bumped = normalize(faceNormal - (slope.x * IN.WorldSpaceTangent
+                                          + slope.y * IN.WorldSpaceBitangent) * _VeinRelief);
+
+    half3 color = lerp(_BaseColor.rgb, _TipColor.rgb, (half)saturate(uv.y));
+    color = lerp(color, _VeinColor.rgb, (half)saturate(veins) * _VeinTint);
+    color = lerp(color, color * _BackTint.rgb, isBack);
+
+    surface.BaseColor = color;
+    surface.NormalWS = (half3)bumped;
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = alpha;
+    surface.AlphaClipThreshold = _Cutoff;
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.WorldSpaceNormal = normalize(input.normalWS);
+    output.WorldSpaceTangent = normalize(input.tangentWS.xyz);
+    output.WorldSpaceBitangent = cross(output.WorldSpaceNormal, output.WorldSpaceTangent) * input.tangentWS.w;
+    output.uv0 = input.texCoord0;
+
+    output.FaceSign = 1.0;
+    #if defined(SHADER_STAGE_FRAGMENT) && defined(VARYINGS_NEED_CULLFACE)
+    output.FaceSign = IS_FRONT_VFACE(input.cullFace, 1.0, -1.0);
+    #endif
+
+    return output;
+}

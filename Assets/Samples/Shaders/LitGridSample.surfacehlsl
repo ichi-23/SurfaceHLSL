@@ -1,0 +1,92 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Grid
+@DESCRIPTION
+A world-space grid held one pixel wide.
+@END
+@PROPERTIES
+    [MainColor] _BaseColor("Floor Color", Color) = (0.16, 0.17, 0.19, 1)
+    _LineColor("Line Color", Color) = (0.34, 0.37, 0.42, 1)
+    _MajorLineColor("Major Line Color", Color) = (0.62, 0.67, 0.74, 1)
+    _CellSize("Cell Size", Float) = 0.5
+    _MajorEvery("Major Line Every N Cells", Float) = 4.0
+    _LineWidth("Line Width (pixels)", Range(0.5, 6.0)) = 1.2
+    _MajorLineWidth("Major Line Width (pixels)", Range(0.5, 8.0)) = 2.0
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.25
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _LineColor;
+half4 _MajorLineColor;
+float _CellSize;
+float _MajorEvery;
+float _LineWidth;
+float _MajorLineWidth;
+half _Smoothness;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+half GridCoverage(float2 position, float cellSize, float widthPixels)
+{
+    float2 cell = position / max(cellSize, 1e-4);
+    float2 cellPerPixel = fwidth(cell);
+
+    float2 distancePixels = abs(frac(cell - 0.5) - 0.5) / max(cellPerPixel, 1e-6);
+    float nearest = min(distancePixels.x, distancePixels.y);
+
+    half coverage = (half)saturate(widthPixels * 0.5 + 0.5 - nearest);
+
+    half resolvable = (half)saturate(1.0 - max(cellPerPixel.x, cellPerPixel.y) * 2.0);
+    return coverage * resolvable;
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float3 WorldSpacePosition;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float2 position = IN.WorldSpacePosition.xz;
+
+    half minor = GridCoverage(position, _CellSize, _LineWidth);
+    half major = GridCoverage(position, _CellSize * max(_MajorEvery, 1.0), _MajorLineWidth);
+
+    half3 color = lerp(_BaseColor.rgb, _LineColor.rgb, minor);
+    color = lerp(color, _MajorLineColor.rgb, major);
+
+    surface.BaseColor = color;
+    surface.NormalTS = half3(0.0, 0.0, 1.0);
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = half(0.0);
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = half(1.0);
+    surface.AlphaClipThreshold = half(0.0);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0, 0.0, 1.0);
+    output.WorldSpacePosition = input.positionWS;
+    return output;
+}

@@ -1,0 +1,84 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit
+@DESCRIPTION
+The Lit starting point, across metallic and smoothness.
+@END
+@PROPERTIES
+    [MainTexture] _BaseMap("Albedo", 2D) = "white" {}
+    [MainColor] _BaseColor("Color", Color) = (0.62, 0.24, 0.20, 1)
+    _Cutoff("Alpha Cutoff", Range(0.0, 1.0)) = 0.5
+    _Metallic("Metallic", Range(0.0, 1.0)) = 0.15
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.62
+    _BumpScale("Normal Scale", Float) = 1.0
+    [Normal] _BumpMap("Normal Map", 2D) = "bump" {}
+    [HDR] _EmissionColor("Emission Color", Color) = (0,0,0,1)
+    _EmissionMap("Emission Map", 2D) = "white" {}
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+float4 _BaseMap_ST;
+half4 _BaseColor;
+half _BumpScale;
+half _Metallic;
+half _Smoothness;
+half4 _EmissionColor;
+half _Cutoff;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+TEXTURE2D(_BaseMap);        SAMPLER(sampler_BaseMap);
+TEXTURE2D(_BumpMap);        SAMPLER(sampler_BumpMap);
+TEXTURE2D(_EmissionMap);    SAMPLER(sampler_EmissionMap);
+
+struct SurfaceDescriptionInputs
+{
+    float3 TangentSpaceNormal;
+    float4 uv0;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalTS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float2 uv = IN.uv0.xy * _BaseMap_ST.xy + _BaseMap_ST.zw;
+
+    half4 baseSample = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
+    half4 baseColor = baseSample * _BaseColor;
+
+    half4 normalSample = SAMPLE_TEXTURE2D(_BumpMap, sampler_BumpMap, uv);
+    half3 normalTS = UnpackNormalScale(normalSample, _BumpScale);
+
+    half4 emissionSample = SAMPLE_TEXTURE2D(_EmissionMap, sampler_EmissionMap, uv);
+
+    surface.BaseColor = baseColor.rgb;
+    surface.NormalTS = normalTS;
+    surface.Emission = emissionSample.rgb * _EmissionColor.rgb;
+    surface.Metallic = _Metallic;
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = half(1.0);
+    surface.Alpha = baseColor.a;
+    surface.AlphaClipThreshold = _Cutoff;
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.TangentSpaceNormal = float3(0.0f, 0.0f, 1.0f);
+    output.uv0 = input.texCoord0;
+    return output;
+}

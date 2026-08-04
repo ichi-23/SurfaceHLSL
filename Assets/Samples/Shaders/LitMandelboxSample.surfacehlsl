@@ -1,0 +1,140 @@
+/*
+@SHADER SurfaceHLSL/Samples/Lit Mandelbox
+@DESCRIPTION
+A Mandelbox raymarched inside a cube.
+@END
+@NORMAL Object
+@FEATURES AlphaClip
+@PROPERTIES
+    [MainColor] _BaseColor("Near Color", Color) = (0.72, 0.66, 0.58, 1)
+    _DeepColor("Far Color", Color) = (0.20, 0.26, 0.36, 1)
+    _Scale("Fold Scale", Range(-3.0, 3.0)) = -2.0
+    _Span("Fractal Units per Cube", Float) = 4.0
+    _Folds("Folds", Range(1.0, 20.0)) = 11.0
+    _Steps("Ray Steps", Range(8.0, 192.0)) = 96.0
+    _Surface("Surface Distance", Range(0.00002, 0.01)) = 0.0006
+    _Occlusion("Crevice Occlusion", Range(0.0, 1.0)) = 0.7
+    _Smoothness("Smoothness", Range(0.0, 1.0)) = 0.32
+    _Metallic("Metallic", Range(0.0, 1.0)) = 0.1
+@END
+*/
+
+CBUFFER_START(UnityPerMaterial)
+half4 _BaseColor;
+half4 _DeepColor;
+float _Scale;
+float _Span;
+float _Folds;
+float _Steps;
+float _Surface;
+half _Occlusion;
+half _Smoothness;
+half _Metallic;
+UNITY_TEXTURE_STREAMING_DEBUG_VARS;
+CBUFFER_END
+
+float MandelboxDistance(float3 positionOS)
+{
+    const float minRadius2 = 0.25;
+    const float fixedRadius2 = 1.0;
+
+    float3 c = positionOS * _Span;
+    float3 z = c;
+    float derivative = 1.0;
+
+    int folds = (int)_Folds;
+    [loop]
+    for (int i = 0; i < folds; i++)
+    {
+        z = clamp(z, -1.0, 1.0) * 2.0 - z;
+
+        float r2 = dot(z, z);
+        float factor = r2 < minRadius2 ? fixedRadius2 / minRadius2
+                     : r2 < fixedRadius2 ? fixedRadius2 / r2
+                     : 1.0;
+        z *= factor;
+        derivative *= factor;
+
+        z = z * _Scale + c;
+        derivative = derivative * abs(_Scale) + 1.0;
+    }
+
+    return length(z) / abs(derivative) / _Span;
+}
+
+float3 MandelboxNormal(float3 positionOS)
+{
+    float2 e = float2(_Surface * 2.0, 0.0);
+    return SafeNormalize(float3(
+        MandelboxDistance(positionOS + e.xyy) - MandelboxDistance(positionOS - e.xyy),
+        MandelboxDistance(positionOS + e.yxy) - MandelboxDistance(positionOS - e.yxy),
+        MandelboxDistance(positionOS + e.yyx) - MandelboxDistance(positionOS - e.yyx)));
+}
+
+struct SurfaceDescriptionInputs
+{
+    float3 ObjectSpacePosition;
+    float3 ObjectSpaceViewDirection;
+};
+
+struct SurfaceDescription
+{
+    half3 BaseColor;
+    half3 NormalOS;
+    half3 Emission;
+    half Metallic;
+    half Smoothness;
+    half Occlusion;
+    half Alpha;
+    half AlphaClipThreshold;
+};
+
+SurfaceDescription SurfaceDescriptionFunction(SurfaceDescriptionInputs IN)
+{
+    SurfaceDescription surface = (SurfaceDescription)0;
+
+    float3 origin = IN.ObjectSpacePosition;
+    float3 forward = -SafeNormalize(IN.ObjectSpaceViewDirection);
+
+    int steps = (int)_Steps;
+    float travelled = 0.0;
+    float distance = 1.0;
+    float crawl = 1.0;
+
+    [loop]
+    for (int i = 0; i < steps; i++)
+    {
+        float3 at = origin + forward * travelled;
+        if (any(abs(at) > 0.5001)) break;
+
+        distance = MandelboxDistance(at);
+        if (distance < _Surface)
+        {
+            crawl = (float)i / (float)steps;
+            break;
+        }
+        travelled += distance;
+    }
+
+    float3 hit = origin + forward * travelled;
+
+    half depth = (half)saturate(travelled / 1.7320508);
+    surface.BaseColor = lerp(_BaseColor.rgb, _DeepColor.rgb, depth);
+    surface.NormalOS = (half3)MandelboxNormal(hit);
+    surface.Emission = half3(0.0, 0.0, 0.0);
+    surface.Metallic = _Metallic;
+    surface.Smoothness = _Smoothness;
+    surface.Occlusion = lerp(half(1.0), (half)saturate(1.0 - crawl * 3.0), _Occlusion);
+    surface.Alpha = distance < _Surface ? half(1.0) : half(0.0);
+    surface.AlphaClipThreshold = half(0.5);
+    return surface;
+}
+
+SurfaceDescriptionInputs BuildSurfaceDescriptionInputs(Varyings input)
+{
+    SurfaceDescriptionInputs output;
+    ZERO_INITIALIZE(SurfaceDescriptionInputs, output);
+    output.ObjectSpacePosition = TransformWorldToObject(input.positionWS);
+    output.ObjectSpaceViewDirection = TransformWorldToObjectDir(GetWorldSpaceNormalizeViewDir(input.positionWS));
+    return output;
+}
