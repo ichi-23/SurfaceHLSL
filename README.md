@@ -1,6 +1,6 @@
 # SurfaceHLSL
 
-Write a URP **Lit**, **Unlit** or **Skybox** shader as one hand-written HLSL file.
+Write a Unity URP **Lit**, **Unlit** or **Skybox** shader as one hand-written HLSL file.
 
 SurfaceHLSL gives a Lit shader everything URP's own Lit has in a Forward or Forward+ renderer: shadows
 cast and received, lightmaps, light probes and APV, fog, decals, the depth and depth-normals prepasses,
