@@ -71,20 +71,13 @@ shader. There is no `@LIGHTING` directive because `Lit` is the default.
 
 ## Why
 
-ShaderGraph sits between your shader and URP's internals. URP keeps moving — the pass list, the keyword
-sets, the interpolator packing, the paths a pass includes — and a graph keeps working, because the
-shader is regenerated against the URP you have installed. It is an anti-corruption layer. Write a URP
-shader by hand and that maintenance becomes yours, along with several hundred lines of boilerplate per
-shader.
+ShaderGraph serves as an anti-corruption layer between your shader and URP's internals. Graphs keep working even though URP specifications (pass list, keyword sets, interpolator packing, paths included in a pass, etc.) keeps changing, because the shader is automatically regenerated against the currently installed URP. But if you write a custom URP shader by hand you will need to do all the maintenance work by yourself, along with writing severeal hundred lines of boilerplate per shader.
 
-The other side of it is that the shader lives in a graph. That suits a lot of work well, though it is
-less handy in a diff, a pull request or a grep. LLMs have given plain text a second wind, too: a coding
-agent can read a whole file, suggest an edit and compile it. A graph is not beyond one — the file is
-JSON — but the same change costs a great deal more.
+ShaderGraph also handles shaders as graphs (in JSON format). This works well in most occasions, but is less handy when checking diffs, managing pull requests, or grep-ing. Recently LLMs gave plain text formats a second wind, since coding agents can easily read files, suggest edits and compile them. LLMs **CAN** work on graph files, but not as well as plain text formats: same changes will be more costly.
 
-SurfaceHLSL is an attempt at the same insulation in a plain file. You write the surface function in
+SurfaceHLSL is an attempt to provide ShaderGraph-like anti-corruption layer functionality in a text-based world. Write the surface function in
 HLSL, and the importer builds the passes from URP's own template and includes every time the file is
-imported. The shader stays text, so anything that reads text can read it.
+imported. The shader stays text, so anything that reads text can handle it.
 
 ## Requirements
 
